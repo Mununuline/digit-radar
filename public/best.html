@@ -60,18 +60,6 @@
     <button id="scanBtn">Scan all markets</button>
     <div id="status" class="small" style="margin-top:10px"></div>
     <div id="age" class="small age" style="margin-top:4px"></div>
-    <div class="row" style="margin-top:12px">
-      <label>Auto-scan every
-        <select id="cycle">
-          <option value="0">Off</option>
-          <option value="10">10 seconds</option>
-          <option value="30">30 seconds</option>
-          <option value="60">1 minute</option>
-          <option value="300">5 minutes</option>
-        </select>
-      </label>
-      <span id="countdown" class="small"></span>
-    </div>
     <p class="small" style="margin:0">Each scan shows the same statistics. It does not predict the next digit or the right time to trade.</p>
   </div>
 
@@ -165,7 +153,7 @@
 
   <div class="card">
     <h2>Forward test</h2>
-    <p class="small" style="margin:0 0 10px">Each scan's top pick is recorded before any new ticks arrive, then scored on the next tick from that market. Picks with no edge count too. Nothing is traded. While this page stays open, a scan runs every minute. The test stops if you close or reload the page.</p>
+    <p class="small" style="margin:0 0 10px">Each scan's top pick is recorded before any new ticks arrive, then scored on the next tick from that market. Picks with no edge count too. Nothing is traded. Nothing runs in the background: each press of Scan all markets records one pick. Reloading the page stops the test.</p>
     <div class="row">
       <label>Picks to test (50 to 1000)
         <input id="fwN" type="number" min="50" max="1000" step="10" value="200" style="width:150px">
@@ -340,6 +328,7 @@ const money = (x) => (x < 0 ? "-" : "") + Math.abs(x).toFixed(2);
 const TYPE_NAMES = { all: "all contract types", match: "Matches", differs: "Differs", evenodd: "Even / Odd", overunder: "Over / Under" };
 let scannedAt = null;
 
+// Runs only when you press Scan all markets. Nothing repeats on a timer.
 async function scan() {
   const btn = $("scanBtn");
   const family = $("type").value;
@@ -365,7 +354,6 @@ async function scan() {
   flashFresh();
   tickAge();
   btn.disabled = false;
-  scheduleNext();
 }
 
 // Orange for 15 seconds after each scan, then the panel returns to its normal colour.
@@ -614,8 +602,7 @@ async function placeDemoTrade() {
 // Records the top pick of each scan before any new tick arrives, then scores it on the
 // next tick from that market. Nothing is traded. The sample size is fixed when you start.
 const FW_KEY = "digit-radar-forward";
-const FW_AUTO_MS = 60000;
-let fwAutoTimer = null, fwWs = null, fwReconnect = null;
+let fwWs = null, fwReconnect = null;
 function loadFw() {
   try {
     const o = JSON.parse(localStorage.getItem(FW_KEY) || "null");
@@ -627,10 +614,11 @@ function saveFw() { try { localStorage.setItem(FW_KEY, JSON.stringify(fw)); } ca
 let fw = loadFw();
 function fwNeedsFeed() { return fw.active || fw.picks.some(p => p.res === null); }
 
+// Adds one pick per manual scan while the test is running.
 function fwRecord(pick) {
   if (!fw.active || !pick || fw.picks.length >= fw.n) return;
   fw.picks.push({ sym: pick.sym, t: pick.t, d: pick.d, p: fair(pick.t, pick.d), at: Date.now(), res: null });
-  if (fw.picks.length >= fw.n) { fw.active = false; $("cycle").disabled = false; fwSetButtons(); scheduleNext(); }
+  if (fw.picks.length >= fw.n) { fw.active = false; fwSetButtons(); }
   saveFw();
   if (fwNeedsFeed() && !fwWs) fwConnect();
   fwRender();
@@ -687,19 +675,6 @@ function fwConnect() {
   attempt();
 }
 
-// Auto-scan cycle. Off by default. The forward test runs one scan a minute while it is active.
-let nextAt = 0;
-function currentCycle() { return fw.active ? FW_AUTO_MS / 1000 : Number($("cycle").value); }
-function scheduleNext() { const s = currentCycle(); nextAt = s ? Date.now() + s * 1000 : 0; updateCountdown(); }
-function updateCountdown() {
-  if ($("scanBtn").disabled) { $("countdown").textContent = "Scanning..."; return; }
-  if (!nextAt) { $("countdown").textContent = "Auto-scan is off."; return; }
-  $("countdown").textContent = "Next scan in " + Math.max(0, Math.ceil((nextAt - Date.now()) / 1000)) + "s";
-}
-function cycleTick() {
-  if (nextAt && Date.now() >= nextAt && !$("scanBtn").disabled) { scan(); return; }
-  updateCountdown();
-}
 function fwSetButtons() { $("fwStart").disabled = fw.active; $("fwStop").disabled = !fw.active; }
 
 function fwStart() {
@@ -707,16 +682,15 @@ function fwStart() {
   if (!(n >= 50 && n <= 1000)) { $("fwStatus").textContent = "Choose a sample size from 50 to 1000."; return; }
   if (fw.picks.length && !confirm("Start a new forward test? The current records will be cleared.")) return;
   fw = { n, active: true, picks: [] };
-  saveFw(); fwConnect(); $("cycle").disabled = true; fwSetButtons(); scheduleNext(); fwRender();
-  if (!$("scanBtn").disabled) scan();
+  saveFw(); fwConnect(); fwSetButtons(); fwRender();
 }
 function fwStop() {
-  fw.active = false; $("cycle").disabled = false; scheduleNext(); saveFw(); fwCloseIfDone(); fwSetButtons(); fwRender();
+  fw.active = false; saveFw(); fwCloseIfDone(); fwSetButtons(); fwRender();
 }
 function fwClear() {
   if (!confirm("Clear the forward test records?")) return;
   fw = { n: fw.n, active: false, picks: [] };
-  $("cycle").disabled = false; scheduleNext(); saveFw(); fwCloseIfDone(); fwSetButtons(); fwRender();
+  saveFw(); fwCloseIfDone(); fwSetButtons(); fwRender();
 }
 
 function fwRender() {
@@ -728,7 +702,7 @@ function fwRender() {
   const sumVar = done.reduce((a, p) => a + p.p * (1 - p.p), 0);
   const zz = n ? (won - sumP) / Math.sqrt(sumVar) : 0;
   $("fwStatus").textContent = `Picks recorded: ${total} of ${fw.n}. Resolved on the next tick: ${n}. ` +
-    (fw.active ? "Running: a scan runs every minute." : "Not running.");
+    (fw.active ? "Running: each Scan press records a pick." : "Not running.");
   const stats = n ? [
     ["Resolved", String(n)],
     ["Win rate", pct(won / n) + " (fair " + pct(sumP / n) + ")"],
@@ -792,15 +766,12 @@ $("tkPlace").addEventListener("click", placeDemoTrade);
 $("fwStart").addEventListener("click", fwStart);
 $("fwStop").addEventListener("click", fwStop);
 $("fwClear").addEventListener("click", fwClear);
-// A page reload stops the scan timer, so a test that was running is stopped. Picks still waiting are resolved.
+// A page reload stops a running forward test. Picks still waiting are resolved on the next ticks.
 fw.active = false;
 saveFw();
 fwSetButtons();
 fwRender();
 fwConnect();
-$("cycle").addEventListener("change", () => { if (!fw.active) scheduleNext(); });
-setInterval(cycleTick, 1000);
-scheduleNext();
 updateFair();
 renderLog();
 </script>
