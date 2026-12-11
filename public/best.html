@@ -153,7 +153,7 @@
 
   <div class="card">
     <h2>Forward test</h2>
-    <p class="small" style="margin:0 0 10px">Each scan's top pick is recorded before any new ticks arrive, then scored on the next tick from that market. Picks with no edge count too. Nothing is traded. While the test is running, a scan runs automatically every minute and records one pick. Reloading the page stops the test.</p>
+    <p class="small" style="margin:0 0 10px">Each scan's top pick is recorded before any new ticks arrive, then scored on the next tick from that market. Picks with no edge count too. Nothing is traded. While the test is running, a scan runs automatically every minute and records one pick. Each scan also records one 73% signal when one appears. Reloading the page stops the test.</p>
     <div class="row">
       <label>Picks to test (50 to 1000)
         <input id="fwN" type="number" min="50" max="1000" step="10" value="200" style="width:150px">
@@ -165,6 +165,9 @@
     <div id="fwStatus" class="small"></div>
     <div class="stats" id="fwStats"></div>
     <div id="fwVerdict" class="small" style="margin-top:8px"></div>
+    <h2 style="margin-top:16px">73% signal</h2>
+    <div id="fw73" class="small"></div>
+    <div class="stats" id="fw73Stats"></div>
   </div>
 
   <div class="card">
@@ -229,6 +232,7 @@ const COUNT = 5000;  // ticks per market (more history gives steadier estimates,
 const STALE_MS = 120000; // after two minutes the scan is marked stale
 const LOG_KEY = "digit-radar-log";
 const MIN_TRADES = 200;  // below this, a win rate cannot be judged
+const SIG_RATE = 0.73;   // 73% signal: an Over or Under bet whose win rate in one market's sample reaches this
 
 // ---- Statistics -------------------------------------------------------------
 // Contract candidates: Match d, Differ d, Over b, Under b, Even, Odd.
@@ -337,10 +341,12 @@ async function scan() {
   btn.disabled = true;
   $("status").textContent = "Fetching ticks…";
   const results = [];
+  const ou = [];
   for (const [sym, pip] of MARKETS) {
     try {
       const digits = await fetchTicks(sym, pip);
       results.push({ sym, ...analyse(digits, types) });
+      ou.push(...overUnderRates(sym, digits));
     } catch (e) {
       results.push({ sym, error: e.message });
     }
@@ -350,6 +356,7 @@ async function scan() {
   $("status").textContent = "Scan finished at " + new Date(scannedAt).toLocaleTimeString() + " (" + TYPE_NAMES[family] + ")";
   renderPick(results, family);
   fwRecord(lastPick);
+  fwRecordSig(ou.filter(x => x.rate >= SIG_RATE).sort((a, b) => b.rate - a.rate)[0] || null);
   updateTicket();
   flashFresh();
   tickAge();
@@ -616,10 +623,34 @@ let fw = loadFw();
 function fwNeedsFeed() { return fw.active || fw.picks.some(p => p.res === null); }
 
 // Adds one pick per scan while the test is running.
+// Number of top picks recorded. The 73% signals are counted separately.
+function topCount() { return fw.picks.filter(p => p.k !== "sig73").length; }
+
 function fwRecord(pick) {
-  if (!fw.active || !pick || fw.picks.length >= fw.n) return;
+  if (!fw.active || !pick || topCount() >= fw.n) return;
   fw.picks.push({ sym: pick.sym, t: pick.t, d: pick.d, p: fair(pick.t, pick.d), at: Date.now(), res: null });
-  if (fw.picks.length >= fw.n) { fw.active = false; fwSetButtons(); }
+  if (topCount() >= fw.n) { fw.active = false; fwSetButtons(); }
+  saveFw();
+  if (fwNeedsFeed() && !fwWs) fwConnect();
+  fwRender();
+}
+
+// Over and Under win rates for one market's sample, used for the 73% signal.
+function overUnderRates(sym, digits) {
+  const out = [], n = digits.length;
+  for (const [, t, d] of anCandidates()) {
+    if (t !== "O" && t !== "U") continue;
+    let h = 0;
+    for (const x of digits) if (wins(t, d, x)) h++;
+    out.push({ sym, t, d, rate: h / n, p: fair(t, d) });
+  }
+  return out;
+}
+
+// Records the 73% signal for this scan, if one appeared. Scored on the next tick like the other picks.
+function fwRecordSig(sig) {
+  if (!fw.active || !sig) return;
+  fw.picks.push({ k: "sig73", sym: sig.sym, t: sig.t, d: sig.d, p: sig.p, at: Date.now(), res: null });
   saveFw();
   if (fwNeedsFeed() && !fwWs) fwConnect();
   fwRender();
@@ -702,8 +733,9 @@ function fwClear() {
 }
 
 function fwRender() {
-  const total = fw.picks.length;
-  const done = fw.picks.filter(p => p.res !== null);
+  const tops = fw.picks.filter(p => p.k !== "sig73");
+  const total = tops.length;
+  const done = tops.filter(p => p.res !== null);
   const n = done.length;
   const won = done.reduce((a, p) => a + p.res, 0);
   const sumP = done.reduce((a, p) => a + p.p, 0);
@@ -726,6 +758,27 @@ function fwRender() {
   else if (zz <= -1.65) v = "Win rate is below the fair rate by more than normal luck.";
   else v = "Win rate is within normal luck of the fair rate. No edge shown.";
   $("fwVerdict").textContent = v;
+  renderFw73();
+}
+
+// The 73% signals, scored the same way: win rate against the fair rate of each bet.
+function renderFw73() {
+  const sigs = fw.picks.filter(p => p.k === "sig73");
+  const done = sigs.filter(p => p.res !== null);
+  const n = done.length;
+  const won = done.reduce((a, p) => a + p.res, 0);
+  const sumP = done.reduce((a, p) => a + p.p, 0);
+  const sumVar = done.reduce((a, p) => a + p.p * (1 - p.p), 0);
+  const zz = n ? (won - sumP) / Math.sqrt(sumVar) : 0;
+  $("fw73").textContent = `73% signals recorded: ${sigs.length}. Resolved on the next tick: ${n}. ` +
+    "A signal is the Over or Under bet with the highest win rate of 73% or more in one scan, across the 10 markets. " +
+    "Over 0 and Under 9 reach 73% from their fair rate of 90% alone, so they will often be the bets recorded.";
+  const stats = n ? [
+    ["Resolved", String(n)],
+    ["Win rate", pct(won / n) + " (fair " + pct(sumP / n) + ")"],
+    ["Luck check (z)", zz.toFixed(2)]
+  ] : [["Resolved", "0"]];
+  $("fw73Stats").innerHTML = stats.map(s => `<div class="stat"><span class="small">${esc(s[0])}</span><b>${esc(s[1])}</b></div>`).join("");
 }
 
 // ---- Over / Under and Even / Odd analysis ----------------------------------
