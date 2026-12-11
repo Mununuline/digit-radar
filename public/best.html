@@ -179,6 +179,24 @@
     <div id="fwVerdict" class="small" style="margin-top:8px"></div>
   </div>
 
+  <div class="card">
+    <h2>Over / Under and Even / Odd analysis</h2>
+    <p class="small" style="margin:0 0 12px">Counts how often each Over, Under, Even and Odd bet would have won across the last 5000 ticks of one market, next to its fair rate. It describes that past sample only and does not predict the next tick. With 20 rows, one row will often look unusual by chance.</p>
+    <div class="row">
+      <label>Market
+        <select id="anMarket"></select>
+      </label>
+      <button id="anBtn">Analyse market</button>
+    </div>
+    <div id="anStatus" class="small" style="margin-bottom:8px"></div>
+    <div class="wrap">
+      <table>
+        <thead><tr><th>Bet</th><th>Win rate</th><th>Fair rate</th><th>Difference</th><th>Luck z</th></tr></thead>
+        <tbody id="anRows"><tr><td colspan="5" class="mute">Choose a market and press Analyse market.</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
   <div class="card note small">
     <strong>How to read this.</strong> Digits on these indices are generated randomly. A signal here means a
     bet looked better than chance in the sample, after correcting for the number of bets tested.
@@ -727,6 +745,41 @@ function fwRender() {
   else v = "Win rate is within normal luck of the fair rate. No edge shown.";
   $("fwVerdict").textContent = v;
 }
+
+// ---- Over / Under and Even / Odd analysis ----------------------------------
+// Describes the last COUNT ticks of one market. It does not predict the next tick.
+function anCandidates() {
+  const list = [];
+  for (let b = 0; b <= 8; b++) list.push(["Over " + b, "O", b]);
+  for (let b = 1; b <= 9; b++) list.push(["Under " + b, "U", b]);
+  list.push(["Even", "E", 0], ["Odd", "A", 0]);
+  return list;
+}
+async function analyseMarket() {
+  const sym = $("anMarket").value;
+  const mk = MARKETS.find(m => m[0] === sym);
+  const btn = $("anBtn");
+  btn.disabled = true;
+  $("anStatus").textContent = "Fetching ticks for " + (NAMES[sym] || sym) + "...";
+  try {
+    const digits = await fetchTicks(sym, mk[1]);
+    const n = digits.length;
+    $("anRows").innerHTML = anCandidates().map(([name, t, d]) => {
+      let h = 0;
+      for (const x of digits) if (wins(t, d, x)) h++;
+      const p = fair(t, d);
+      const rate = h / n;
+      const diff = (rate - p) * 100;
+      return `<tr><td>${esc(name)}</td><td>${pct(rate)}</td><td>${pct(p)}</td><td>${(diff >= 0 ? "+" : "") + diff.toFixed(1)} pts</td><td>${z(h, n, p).toFixed(2)}</td></tr>`;
+    }).join("");
+    $("anStatus").textContent = `${n} ticks from ${NAMES[sym] || sym}, read at ${new Date().toLocaleTimeString()}. Random digits give a luck z near 0 on average. A z of 3 or more would be unusual.`;
+  } catch (e) {
+    $("anStatus").textContent = "Could not load ticks: " + e.message;
+  }
+  btn.disabled = false;
+}
+$("anMarket").innerHTML = MARKETS.map(m => `<option value="${m[0]}">${esc(NAMES[m[0]])}</option>`).join("");
+$("anBtn").addEventListener("click", analyseMarket);
 
 $("lType").addEventListener("change", updateFair);
 $("lDigit").addEventListener("input", updateFair);
